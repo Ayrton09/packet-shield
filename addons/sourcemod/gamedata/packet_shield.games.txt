@@ -1,0 +1,195 @@
+"Games"
+{
+	// Counter-Strike: Source dedicated server, 32-bit, Windows and Linux.
+	// Checked against build 25338297. Linux uses symbols; Windows uses byte signatures.
+	// On 64-bit servers SourceMod reads only "windows64"/"linux64" keys: only the platform is given
+	// there, and Packet Shield hooks nothing.
+	"cstrike"
+	{
+		"Signatures"
+		{
+			// bool NET_ReceiveDatagram(const int sock, netpacket_t *packet)
+			"NET_ReceiveDatagram"
+			{
+				"library"	"engine"
+				"windows"	"\x55\x8B\xEC\xB8\x10\x21\x00\x00\xE8\x2A\x2A\x2A\x2A\x8B\x15\x2A\x2A\x2A\x2A\x33\xC9\x53\x56\x89\x4D\xE8\x89\x4D\xEC\x8B\x42\x08"
+				"linux"		"@_Z19NET_ReceiveDatagramiP11netpacket_s"
+			}
+
+			// int COM_GetUncompressedSize(const void *compressed, unsigned int compressedLen)
+			"COM_GetUncompressedSize"
+			{
+				"library"	"engine"
+				"windows"	"\x55\x8B\xEC\x8B\x45\x0C\x8B\x4D\x08\x83\xF8\x08\x72\x0D\x81\x39\x4C\x5A\x53\x53\x75\x0A\x8B\x41\x04\x5D\xC3\x83\xF8\x04"
+				"linux"		"@_Z23COM_GetUncompressedSizePKvj"
+			}
+
+			// bool COM_BufferToBufferDecompress(void *dest, unsigned int *destLen, const void *source, unsigned int sourceLen)
+			"COM_BufferToBufferDecompress"
+			{
+				"library"	"engine"
+				"windows"	"\x55\x8B\xEC\x83\xEC\x0C\x53\x8B\x5D\x10\x56\x8B\x75\x14\x57\x83\xFE\x08\x72\x10\x81\x3B\x4C\x5A\x53\x53\x75\x11\x8B\x7B\x04\x8D"
+				"linux"		"@_Z28COM_BufferToBufferDecompressPvPjPKvj"
+			}
+
+			// int CNetChan::ProcessPacketHeader(netpacket_t *packet)
+			"CNetChan::ProcessPacketHeader"
+			{
+				"library"	"engine"
+				"windows"	"\x55\x8B\xEC\x83\xEC\x1C\x53\x8B\x5D\x08\x83\xC3\x1C\x89\x4D\xE8\x56\x57\x8B\x4B\x08\x8B\xC1\x8B\x7B\x0C\x2B\xC7\x83\xF8\x20\x7D"
+				"linux"		"@_ZN8CNetChan19ProcessPacketHeaderEP11netpacket_s"
+			}
+
+			// void CBaseClient::SetName(const char *name)
+			"CBaseClient::SetName"
+			{
+				"library"	"engine"
+				"windows"	"\x55\x8B\xEC\x83\xEC\x48\x8D\x45\xD8\x53\x56\x6A\x20\xFF\x75\x08\x8B\xD9\x50\xE8\x2A\x2A\x2A\x2A\x8D\x4D\xD8\xC6\x83\x01\x02\x00"
+				"linux"		"@_ZN11CBaseClient7SetNameEPKc"
+			}
+		}
+
+		"Offsets"
+		{
+			// Platform, for the startup log line and to hook nothing on 64-bit servers:
+			// 1 = Windows 32-bit, 2 = Linux 32-bit, 3 = Windows 64-bit, 4 = Linux 64-bit.
+			"packet_shield::platform"
+			{
+				"windows"	"1"
+				"linux"		"2"
+				"windows64"	"3"
+				"linux64"	"4"
+			}
+			// netpacket_t layout (same on Windows and Linux, 32-bit)
+			"netpacket_t::from_type"
+			{
+				"windows"	"0"
+				"linux"		"0"
+			}
+			"netpacket_t::from_ip"
+			{
+				"windows"	"4"
+				"linux"		"4"
+			}
+			"netpacket_t::from_port"
+			{
+				"windows"	"8"
+				"linux"		"8"
+			}
+			"netpacket_t::data"
+			{
+				"windows"	"24"
+				"linux"		"24"
+			}
+			"netpacket_t::size"
+			{
+				"windows"	"52"
+				"linux"		"52"
+			}
+			"netpacket_t::wiresize"
+			{
+				"windows"	"56"
+				"linux"		"56"
+			}
+		}
+
+		"Functions"
+		{
+			// Pointer parameters are "objectptr" and read with DHookParam.GetAddress.
+			"NET_ReceiveDatagram"
+			{
+				"signature"	"NET_ReceiveDatagram"
+				"callconv"	"cdecl"
+				"return"	"bool"
+				"this"		"ignore"
+				"arguments"
+				{
+					"sock"
+					{
+						"type"	"int"
+					}
+					"packet"
+					{
+						"type"	"objectptr"
+					}
+				}
+			}
+
+			"COM_GetUncompressedSize"
+			{
+				"signature"	"COM_GetUncompressedSize"
+				"callconv"	"cdecl"
+				"return"	"int"
+				"this"		"ignore"
+				"arguments"
+				{
+					"compressed"
+					{
+						"type"	"objectptr"
+					}
+					"compressedLen"
+					{
+						"type"	"int"
+					}
+				}
+			}
+
+			"COM_BufferToBufferDecompress"
+			{
+				"signature"	"COM_BufferToBufferDecompress"
+				"callconv"	"cdecl"
+				"return"	"bool"
+				"this"		"ignore"
+				"arguments"
+				{
+					"dest"
+					{
+						"type"	"objectptr"
+					}
+					"destLen"
+					{
+						"type"	"objectptr"
+					}
+					"source"
+					{
+						"type"	"objectptr"
+					}
+					"sourceLen"
+					{
+						"type"	"int"
+					}
+				}
+			}
+
+			"CBaseClient::SetName"
+			{
+				"signature"	"CBaseClient::SetName"
+				"callconv"	"thiscall"
+				"return"	"void"
+				"this"		"ignore"
+				"arguments"
+				{
+					"name"
+					{
+						"type"	"charptr"
+					}
+				}
+			}
+
+			"CNetChan::ProcessPacketHeader"
+			{
+				"signature"	"CNetChan::ProcessPacketHeader"
+				"callconv"	"thiscall"
+				"return"	"int"
+				"this"		"ignore"
+				"arguments"
+				{
+					"packet"
+					{
+						"type"	"objectptr"
+					}
+				}
+			}
+		}
+	}
+}

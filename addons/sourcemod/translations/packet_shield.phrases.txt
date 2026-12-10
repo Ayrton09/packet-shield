@@ -1,0 +1,41 @@
+"Phrases"
+{
+	"Kick Malformed"
+	{
+		"en"		"Malformed network packets"
+		"es"		"Paquetes de red malformados"
+	}
+
+	"Kick Header"
+	{
+		"en"		"Invalid network packets"
+		"es"		"Paquetes de red inválidos"
+	}
+
+	"Kick Manual"
+	{
+		"en"		"Your IP was blocked by an admin"
+		"es"		"Un admin bloqueó tu IP"
+	}
+
+	"Reject Blocked"
+	{
+		"#format"	"{1:d}"
+		"en"		"Your IP is temporarily blocked, try again in {1} minutes"
+		"es"		"Tu IP está bloqueada temporalmente, vuelve a intentar en {1} minutos"
+	}
+
+	"Reject Connect Flood"
+	{
+		"#format"	"{1:d}"
+		"en"		"Too many connections from your IP, try again in {1} seconds"
+		"es"		"Demasiadas conexiones desde tu IP, vuelve a intentar en {1} segundos"
+	}
+
+	"Reject Max Per IP"
+	{
+		"#format"	"{1:d}"
+		"en"		"Too many players from your IP (maximum {1})"
+		"es"		"Demasiados jugadores desde tu IP (máximo {1})"
+	}
+}

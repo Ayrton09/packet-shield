@@ -1,0 +1,66 @@
+# OS / editor junk
+Thumbs.db
+ehthumbs.db
+Desktop.ini
+.DS_Store
+*.swp
+*~
+.vscode/
+.idea/
+
+# Build / packaging artifacts
+*.zip
+*.7z
+*.rar
+compile/
+compiled/
+
+# Python caches
+__pycache__/
+*.pyc
+
+# Data the plugin writes at runtime (attacker IPs and SteamIDs)
+addons/sourcemod/data/
+
+# Compiled plugins (shipped only in the release zip) and SourcePawn intermediate files
+*.smx
+*.asm
+*.lst
+
+# Secrets and credentials
+*.pem
+*.key
+*.pfx
+*.p12
+*.ppk
+id_rsa*
+id_ed25519*
+.env
+.env.*
+!.env.example
+*credentials*
+*secret*
+*.token
+
+# Local databases, logs and backups
+*.db
+*.sqlite
+*.sqlite3
+*.sqlite-journal
+*.db-journal
+*.log
+logs/
+*.bak
+*.old
+
+# Assistant and editor folders
+.claude/
+.vs/
+
+# Development files (kept local, never published)
+specs/
+tools/
+build.sh
+deploy.sh
+package.py
+addons/sourcemod/scripting/tests/
