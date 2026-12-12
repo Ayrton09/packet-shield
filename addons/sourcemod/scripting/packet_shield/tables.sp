@@ -27,6 +27,8 @@ float g_IpSeen[PS_IP_SLOTS];
 float g_IpBlockUntil[PS_IP_SLOTS];		// 0.0 = not blocked
 float g_IpBlockSince[PS_IP_SLOTS];
 int g_IpBlockReason[PS_IP_SLOTS];
+int g_IpBlockId[PS_IP_SLOTS];			// identifies one block, from its start until it ends (RF22)
+int g_NextBlockId = 1;
 int g_IpRateBucket[PS_IP_SLOTS];		// packets per second (RF5)
 int g_IpRateCur[PS_IP_SLOTS];
 int g_IpRatePrev[PS_IP_SLOTS];
@@ -218,10 +220,39 @@ stock int PS_Block(int slot, float now, float seconds, int reason)
 		}
 		g_BlockedCount++;
 	}
+	if (g_IpBlockUntil[slot] <= 0.0)
+	{
+		// A new block (not an extension of a running one) gets a new id: actions queued for an earlier
+		// block of the same IP no longer match it.
+		g_IpBlockId[slot] = g_NextBlockId;
+		g_NextBlockId = g_NextBlockId >= 0x7FFFFFFF ? 1 : g_NextBlockId + 1;
+	}
 	g_IpBlockSince[slot] = now;
 	g_IpBlockUntil[slot] = now + seconds;
 	g_IpBlockReason[slot] = reason;
 	return freed;
+}
+
+/**
+ * RF22: whether the block identified by `id` (from g_IpBlockId when it was queued) is still the
+ * running block of this slot. False after an unblock, an expiry, or a new block of the same IP.
+ */
+stock bool PS_BlockIsCurrent(int slot, int id, float now)
+{
+	return slot >= 0 && PS_IsBlocked(slot, now) && g_IpBlockId[slot] == id;
+}
+
+// RF22: header strike counters of every connection of an IP (unblock starts them from zero).
+stock void PS_ClearConnCounters(int ip)
+{
+	for (int i = 0; i < PS_CONN_SLOTS; i++)
+	{
+		if (g_ConnPort[i] != 0 && g_ConnIp[i] == ip)
+		{
+			g_ConnHdrCur[i] = 0;
+			g_ConnHdrPrev[i] = 0;
+		}
+	}
 }
 
 stock bool PS_Unblock(int ip)
@@ -232,18 +263,26 @@ stock bool PS_Unblock(int ip)
 		int s = (home + p) & (PS_IP_SLOTS - 1);
 		if (g_IpKey[s] == ip)
 		{
-			if (g_IpBlockUntil[s] <= 0.0)
+			// RF22: a block and a connection refusal (RF14) are both lifted.
+			bool blocked = g_IpBlockUntil[s] > 0.0;
+			if (!blocked && g_IpConnRejectUntil[s] <= 0.0)
 			{
 				return false;
 			}
-			g_IpBlockUntil[s] = 0.0;
-			g_IpBlockReason[s] = PS_REASON_NONE;
+			if (blocked)
+			{
+				g_IpBlockUntil[s] = 0.0;
+				g_IpBlockReason[s] = PS_REASON_NONE;
+				g_BlockedCount--;
+			}
 			g_IpBadCur[s] = 0;
 			g_IpBadPrev[s] = 0;
 			g_IpRateCur[s] = 0;
 			g_IpRatePrev[s] = 0;
+			g_IpConnCur[s] = 0;
+			g_IpConnPrev[s] = 0;
 			g_IpConnRejectUntil[s] = 0.0;
-			g_BlockedCount--;
+			PS_ClearConnCounters(ip);
 			return true;
 		}
 	}

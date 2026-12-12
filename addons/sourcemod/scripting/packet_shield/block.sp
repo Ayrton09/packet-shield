@@ -23,11 +23,12 @@ void Block_Init()
 	g_CvBanMinutes = CreateConVar("sm_packetshield_ban_minutes", "30", "Ban length in minutes with sm_packetshield_action 1 (0 = permanent, stored in banned_ip.cfg).", _, true, 0.0, true, 525600.0);
 
 	g_Whitelist = new ArrayList(2);
-	g_Pending = new ArrayList(6);
+	g_Pending = new ArrayList(7);
 	g_PendingDetail = new ArrayList(ByteCountToCells(128));
 	g_TimeBase = GetEngineTime();
 	PS_TableReset();
-	Block_LoadWhitelist();
+	char error[128];
+	Block_LoadWhitelist(false, error, sizeof(error));
 
 	RegAdminCmd("sm_packetshield_list", Cmd_List, ADMFLAG_BAN, "List IPs blocked by Packet Shield");
 	RegAdminCmd("sm_packetshield_block", Cmd_Block, ADMFLAG_BAN, "sm_packetshield_block <ip> [minutes] - Block an IP in memory and kick its clients");
@@ -62,16 +63,63 @@ void PS_ReasonName(int reason, char[] out, int maxlen)
 	}
 }
 
-void Block_LoadWhitelist()
+/**
+ * RF10: writes the commented whitelist file when it does not exist. The release zip does not carry
+ * it, so an update never replaces the owner's list.
+ */
+void Block_CreateWhitelistFile(const char[] path)
 {
-	g_Whitelist.Clear();
+	char dir[PLATFORM_MAX_PATH];
+	BuildPath(Path_SM, dir, sizeof(dir), "configs/packet_shield");
+	if (!DirExists(dir))
+	{
+		CreateDirectory(dir, 511);
+	}
+	File f = OpenFile(path, "w");
+	if (f == null)
+	{
+		LogError("Could not create %s", path);
+		return;
+	}
+	f.WriteLine("// Packet Shield whitelist.");
+	f.WriteLine("// IPs listed here never get strikes and are never blocked or banned by Packet Shield.");
+	f.WriteLine("// Impossible compressed packets from them are still dropped (they cannot be legitimate).");
+	f.WriteLine("// One entry per line: a single IPv4 address (203.0.113.7) or a CIDR range (203.0.113.0/24).");
+	f.WriteLine("// Lines starting with // or # are comments. Loopback (127.0.0.0/8) is always exempt.");
+	f.WriteLine("// Reload with: sm_packetshield_reload");
+	delete f;
+}
+
+/**
+ * RF10: reads the whitelist into a new list and only then replaces the active one. On the first load
+ * a missing file is a new install: the commented file is created. On a reload, a missing or unreadable
+ * file keeps the active list and returns false with the reason. A readable file with no entries (only
+ * comments, or empty) clears the list on purpose. Invalid lines are skipped with LogError.
+ */
+bool Block_LoadWhitelist(bool reload, char[] error, int maxlen)
+{
+	error[0] = '\0';
 	char path[PLATFORM_MAX_PATH];
 	BuildPath(Path_SM, path, sizeof(path), PS_WHITELIST_FILE);
+	if (!FileExists(path))
+	{
+		if (reload)
+		{
+			FormatEx(error, maxlen, "%s is missing", PS_WHITELIST_FILE);
+			LogError("%s: the previous whitelist (%d entries) is kept", error, g_Whitelist.Length);
+			return false;
+		}
+		Block_CreateWhitelistFile(path);
+		return true;
+	}
 	File f = OpenFile(path, "r");
 	if (f == null)
 	{
-		return;
+		FormatEx(error, maxlen, "%s cannot be read", PS_WHITELIST_FILE);
+		LogError("%s: the previous whitelist (%d entries) is kept", error, g_Whitelist.Length);
+		return false;
 	}
+	ArrayList list = new ArrayList(2);
 	char line[128];
 	int lineNo = 0;
 	while (f.ReadLine(line, sizeof(line)))
@@ -93,10 +141,34 @@ void Block_LoadWhitelist()
 			LogError("%s line %d: not an IPv4 address or CIDR range: %s", PS_WHITELIST_FILE, lineNo, line);
 			continue;
 		}
-		int idx = g_Whitelist.Push(net);
-		g_Whitelist.Set(idx, mask, 1);
+		int idx = list.Push(net);
+		list.Set(idx, mask, 1);
 	}
 	delete f;
+	delete g_Whitelist;
+	g_Whitelist = list;
+	return true;
+}
+
+/**
+ * RF10: releases the in-memory block (never a ban) of IPs that the whitelist now covers.
+ */
+int Block_ReleaseExempt()
+{
+	int released = 0;
+	float now = GetEngineTime();
+	for (int i = 0; i < PS_IP_SLOTS; i++)
+	{
+		int ip = g_IpKey[i];
+		if (ip != 0 && (g_IpBlockUntil[i] > 0.0 || g_IpConnRejectUntil[i] > now) && PS_IsExempt(ip) && PS_Unblock(ip))
+		{
+			char ipStr[16];
+			PS_IpToString(ip, ipStr, sizeof(ipStr));
+			PS_Log("Released %s: it is whitelisted now (its ban, if any, is not touched)", ipStr);
+			released++;
+		}
+	}
+	return released;
 }
 
 bool PS_IsExempt(int ip)
@@ -215,6 +287,7 @@ void PS_BlockIp(int slot, int ip, int port, int reason, float seconds, const cha
 	g_Pending.Set(idx, kick ? 1 : 0, 3);
 	g_Pending.Set(idx, banMinutes, 4);
 	g_Pending.Set(idx, blockMinutes, 5);
+	g_Pending.Set(idx, g_IpBlockId[slot], 6);
 	g_PendingDetail.PushString(detail);
 	if (!g_FrameQueued)
 	{
@@ -311,7 +384,7 @@ void Frame_ProcessBlocks(any unused)
 	// Take the queue first, so an error below can never leave it full and replay old blocks.
 	ArrayList pending = g_Pending;
 	ArrayList details = g_PendingDetail;
-	g_Pending = new ArrayList(6);
+	g_Pending = new ArrayList(7);
 	g_PendingDetail = new ArrayList(ByteCountToCells(128));
 	int n = pending.Length;
 
@@ -329,11 +402,11 @@ void Frame_ProcessBlocks(any unused)
 		bool kick = pending.Get(i, 3) != 0;
 		int banMinutes = pending.Get(i, 4);
 		int blockMinutes = pending.Get(i, 5);
-		if (banMinutes == PS_KICK_ONLY)
 		{
-			// Queued while hibernating: if the block already ended, nobody from that IP is kicked.
+			// RF22: an action of a block that was lifted, ended or replaced by a newer block of the same
+			// IP before this frame does nothing (no kick, ban or log line).
 			int slot = PS_IpSlot(ip, GetEngineTime(), false);
-			if (slot == -1 || !PS_IsBlocked(slot, GetEngineTime()))
+			if (!PS_BlockIsCurrent(slot, pending.Get(i, 6), GetEngineTime()))
 			{
 				continue;
 			}
@@ -393,7 +466,7 @@ void Frame_ProcessBlocks(any unused)
 			}
 			else if (client == 0)
 			{
-				// Still in the engine's connecting stage: invisible to SourceMod (like the attacker in the log).
+				// Still in the engine's connecting stage: invisible to SourceMod.
 				PS_LogCapped("Kicked userid %d (%s) from %s (engine)", userids[k], steam, ipStr);
 				PS_KickUserId(userids[k], phrase);
 			}
@@ -494,6 +567,16 @@ void PS_Maintenance(float now)
 
 public Action Cmd_List(int client, int args)
 {
+	// RF32: the status that the log shows only when it changes.
+	char platformName[32];
+	PS_PlatformName(g_Platform, platformName, sizeof(platformName));
+	ReplyToCommand(client, "[Packet Shield] %s on %s. Network protection: %s. Connection protection: %s. Name cleaning: %s.",
+		PLUGIN_VERSION, platformName, g_NetActive ? "on" : "off", g_CvConnEnabled.BoolValue ? "on" : "off",
+		!g_CvConnEnabled.BoolValue ? "off" : (g_NameCleaningInEngine ? "in the engine" : "after the fact"));
+	if (!g_NetActive && g_NetOffReason[0] != '\0')
+	{
+		ReplyToCommand(client, "[Packet Shield] Network protection is off: %s", g_NetOffReason);
+	}
 	float now = GetEngineTime();
 	int total = 0;
 	for (int i = 0; i < PS_IP_SLOTS; i++)
@@ -546,6 +629,11 @@ public Action Cmd_Block(int client, int args)
 			return Plugin_Handled;
 		}
 	}
+	if (PS_IsExempt(ip))
+	{
+		ReplyToCommand(client, "[Packet Shield] %s is whitelisted (or loopback): it cannot be blocked.", arg);
+		return Plugin_Handled;
+	}
 	int slot = PS_IpSlot(ip, GetEngineTime(), true);
 	if (slot == -1)
 	{
@@ -583,24 +671,34 @@ public Action Cmd_Unblock(int client, int args)
 		ReplyToCommand(client, "[Packet Shield] Not a valid IPv4 address: %s", arg);
 		return Plugin_Handled;
 	}
+	// RF22: the ban flag lifts Packet Shield's block, connection refusal and pending actions (memory only).
 	bool unblocked = PS_Unblock(ip);
-	// SourceBans++ only lets admins with the unban permission remove its bans: keep that rule.
-	bool canUnban = CheckCommandAccess(client, "sm_unban", ADMFLAG_UNBAN);
-	bool sourceBans = Bans_Remove(ip, canUnban);
 	char desc[128];
 	PS_ClientDesc(client, desc, sizeof(desc));
-	PS_Log("Unblocked %s by %s (%s, IP ban removed if it had one%s)", arg, desc, unblocked ? "was blocked" : "was not blocked", sourceBans ? ", also in SourceBans" : "");
-	ReplyToCommand(client, "[Packet Shield] %s %s. Its IP ban was removed if it had one%s.", arg, unblocked ? "unblocked" : "was not blocked", sourceBans ? ", also in SourceBans" : "");
-	if (!canUnban && Bans_UseSourceBans())
+	ReplyToCommand(client, "[Packet Shield] %s %s.", arg, unblocked ? "unblocked" : "was not blocked");
+
+	// Removing a ban (engine, banned_ip.cfg, SourceBans++) needs the unban permission, as in SourceMod.
+	if (!CheckCommandAccess(client, "sm_unban", ADMFLAG_UNBAN))
 	{
-		ReplyToCommand(client, "[Packet Shield] Its SourceBans ban was not touched: that needs the unban permission.");
+		PS_Log("Unblocked %s by %s (%s; its IP ban was not touched: no unban permission)", arg, desc, unblocked ? "was blocked" : "was not blocked");
+		ReplyToCommand(client, "[Packet Shield] Its IP ban, if any, was not touched: removing bans needs the unban permission.");
+		return Plugin_Handled;
 	}
+	bool sourceBans = Bans_Remove(ip, client);
+	PS_Log("Unblocked %s by %s (%s; IP ban removal requested through SourceMod%s)", arg, desc, unblocked ? "was blocked" : "was not blocked", sourceBans ? " and SourceBans" : "");
+	ReplyToCommand(client, "[Packet Shield] Removal of its IP ban, if any, was requested through SourceMod%s. A ban plugin can handle or refuse it.", sourceBans ? " and SourceBans" : "");
 	return Plugin_Handled;
 }
 
 public Action Cmd_Reload(int client, int args)
 {
-	Block_LoadWhitelist();
-	ReplyToCommand(client, "[Packet Shield] Reloaded: %d whitelist entries.", g_Whitelist.Length);
+	char error[128];
+	if (!Block_LoadWhitelist(true, error, sizeof(error)))
+	{
+		ReplyToCommand(client, "[Packet Shield] Not reloaded: %s. The previous whitelist (%d entries) is kept.", error, g_Whitelist.Length);
+		return Plugin_Handled;
+	}
+	int released = Block_ReleaseExempt();
+	ReplyToCommand(client, "[Packet Shield] Reloaded: %d whitelist entries, %d blocked IP(s) released.", g_Whitelist.Length, released);
 	return Plugin_Handled;
 }

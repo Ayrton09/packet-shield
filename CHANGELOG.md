@@ -1,5 +1,21 @@
 # Changelog
 
+## [1.0.1] - 2026-12-12
+
+### Changed
+- The startup status (platform and what is on) is written to the log only the first time the plugin loads and when it changes, not on every server restart or map change.
+- `sm_packetshield_list` shows that status in its first line.
+- Removing an IP ban with `sm_packetshield_unblock` needs the unban permission; with only the ban permission it lifts Packet Shield's block. The ban removal goes through SourceMod's `RemoveBan`, so a ban plugin can handle or refuse it, and the command reports it as a request.
+- The release zip no longer carries `whitelist.txt`: the plugin creates it when it is missing, so an update keeps your list.
+
+### Fixed
+- `sm_packetshield_reload` releases IPs that the whitelist now covers, and keeps the previous list if the file is missing or cannot be read (a readable file with no entries clears it). `sm_packetshield_block` refuses whitelisted IPs.
+- `sm_packetshield_unblock` also lifts a connection refusal on an IP that was not blocked and clears its strike counters. A kick, ban or log line still waiting for the next frame only runs if its own block is still the running one (not after an unblock, an expiry, or a newer block of the same IP).
+- Malformed-packet strikes are tied to their sender exactly: a failed decompression while a datagram is read counts for that datagram's sender, one while the engine processes the last accepted packet counts for that packet's sender, and one outside the packet loop counts for nobody. No engine pointer is kept between calls.
+- The maximum of clients per IP is not enforced when the connection module is off.
+- History entries that expired while the server was off are removed from the file.
+- Saving the history never deletes the previous file before the new one is in place: on Windows the old file is kept as `.bak` until the replace succeeds, and a cut save is recovered from the `.tmp` or the `.bak` at the next load.
+
 ## [1.0.0] - 2026-12-10
 
 First version.

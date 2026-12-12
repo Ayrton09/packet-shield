@@ -12,6 +12,35 @@
 // Highest count a rate window keeps. Keeps cur * windowMs inside int range for windows up to 10 s.
 #define PS_RATE_CAP 200000
 
+// RF3: who a failed decompression belongs to. The engine reads datagrams in a loop: inside one
+// NET_ReceiveDatagram call everything concerns that datagram (its sender is already known); between
+// a call that returned a packet and the next call, the netchan processes that packet; after a call
+// that returned nothing (or a packet Packet Shield dropped) nothing of a sender is processed.
+#define PS_ATTR_NONE 0		// outside the packet loop: no strike
+#define PS_ATTR_CURRENT 1	// during the receive call: the datagram being read
+#define PS_ATTR_LAST 2		// between calls: the last packet the engine accepted
+
+stock int PS_AttributeBad(bool inReceive, bool loopOpen)
+{
+	if (inReceive)
+	{
+		return PS_ATTR_CURRENT;
+	}
+	return loopOpen ? PS_ATTR_LAST : PS_ATTR_NONE;
+}
+
+stock void PS_RecvEnter(bool &inReceive)
+{
+	inReceive = true;
+}
+
+// passed: the call returned a packet and Packet Shield let it through to the engine.
+stock void PS_RecvLeave(bool &inReceive, bool &loopOpen, bool passed)
+{
+	inReceive = false;
+	loopOpen = passed;
+}
+
 /**
  * Whether a compressed buffer declares a decompressed size that its format cannot reach.
  * LZSS turns at most 17 input bytes into 128 output bytes (about 7.5:1); Snappy reaches about 21.4:1.

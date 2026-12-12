@@ -2,14 +2,13 @@
 // RF11 (fallback blocking), RF14, RF15, RF16 (at connect and on renames).
 //
 // With the network module on, connect packets ('k') are inspected inside NET_ReceiveDatagram:
-// clients that never finish connecting (like the attacker in the log) never reach OnClientConnect,
+// clients that never finish connecting never reach OnClientConnect,
 // so counting there would miss them. The name in the packet is cleaned before the engine prints it.
 // Without the network module, OnClientConnect does the counting and the blocked-IP check.
 
 #define PS_C2S_CONNECT 'k'
 #define PS_CONNECT_NAME_OFFSET 21	// -1 header (4) + 'k' (1) + protocol, auth, challenge, client challenge (16)
 
-ConVar g_CvConnEnabled;
 ConVar g_CvConnLimit;
 ConVar g_CvConnWindow;
 ConVar g_CvMaxPerIp;
@@ -31,16 +30,9 @@ void Connections_Init()
 	g_CvConnWindow.AddChangeHook(Connections_OnCvarChanged);
 	Connections_CacheCvars();
 
-	PS_Log("Connection protection %s (sm_packetshield_connections).", g_CvConnEnabled.BoolValue ? "on" : "off");
 	// RF16: clean names inside the engine, before they are applied and announced.
-	if (g_DtSetName != null && g_DHooksUsable && g_DtSetName.Enable(Hook_Pre, Detour_SetName_Pre))
-	{
-		PS_Log("Name cleaning in the engine on.");
-	}
-	else
-	{
-		PS_Log("Name cleaning after the fact: CBaseClient::SetName could not be hooked, so names are cleaned right after they are applied and the game may announce a dirty name once.");
-	}
+	// The status line about it is written by PS_StartupFlush (RF32).
+	g_NameCleaningInEngine = g_DtSetName != null && g_DHooksUsable && g_DtSetName.Enable(Hook_Pre, Detour_SetName_Pre);
 }
 
 void Connections_CacheCvars()
@@ -124,7 +116,7 @@ void Frame_CheckMaxPerIp(any unused)
 {
 	g_MaxPerIpQueued = false;
 	int maxPerIp = g_CvMaxPerIp.IntValue;
-	if (maxPerIp <= 0 || g_MaxPerIpQueue.Length == 0)
+	if (maxPerIp <= 0 || !g_CvConnEnabled.BoolValue || g_MaxPerIpQueue.Length == 0)
 	{
 		g_MaxPerIpQueue.Clear();
 		return;

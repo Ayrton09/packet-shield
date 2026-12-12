@@ -1,6 +1,6 @@
 # Packet Shield
 
-![Version](https://img.shields.io/badge/version-1.0.0-blue)
+![Version](https://img.shields.io/badge/version-1.0.1-blue)
 ![SourceMod](https://img.shields.io/badge/SourceMod-1.12%2B-orange)
 ![Games](https://img.shields.io/badge/games-CS%3AS-lightgrey)
 ![License](https://img.shields.io/badge/license-GPLv3-green)
@@ -58,9 +58,10 @@ Every module can be turned on or off with its cvar without a restart. Packet Shi
 - A spoofed packet can carry a real player's IP. Someone who spoofs it could get that player blocked, or make their new connections be refused for 2 minutes (connect packets are counted before the engine checks them). Add trusted IPs to the [whitelist](#whitelist) if that is a concern.
 - If your host puts every player behind a few DDoS-protection proxy IPs, add those IPs to the [whitelist](#whitelist): 32 players coming from one IP can go over the 3000 packets per second flood limit.
 - Under a flood from many spoofed IPs, at most 200 new IPs are blocked per second, and bans are limited to 1024 active and 60 new per minute; past that, IPs are only blocked in memory (or not at all) and the attacker log says how many. Their impossible packets are still dropped.
-- `sm_packetshield_unblock` removes the IP ban of that IP even if someone else made it.
+- With the unban permission, `sm_packetshield_unblock` asks SourceMod to remove the IP ban of that IP even if someone else made it. A ban plugin can keep it.
 - The connection limit counts connect packets per IP. Many players behind one IP (a LAN or an internet cafe) rejoining at the same time after a restart can go over 10 in 10 seconds: raise `sm_packetshield_connect_limit` if that is your case.
 - Time windows use the engine clock, which loses precision after several weeks of uptime. Restart the server at least once a month.
+- The "N in 10 seconds" limits are counted with a two-part sliding window: the count is an estimate that can be a little lower, or rarely higher, than the exact number of events in the last 10 seconds. A failed decompression that cannot be tied to the packet that caused it adds no strike to anyone.
 
 ## Requirements
 
@@ -68,17 +69,17 @@ Every module can be turned on or off with its cvar without a restart. Packet Shi
 - Counter-Strike: Source dedicated server, 32-bit, Windows or Linux. Checked against build 25338297 (December 2026).
 - On 64-bit servers the plugin loads but hooks nothing: the network protection stays off, names are cleaned right after they are applied, and the connection module, bans and logs work. SourceMod has no 64-bit DHooks for Linux yet, and its 64-bit DHooks for Windows returns wrong values from hooked functions (it hangs or crashes the server). CS:S dedicated servers run 32-bit unless the owner copies a 64-bit launcher from another game.
 - On other games the plugin loads with the network protection off and the connection module on.
-- With the network protection off, a block refuses new connections only from clients that SourceMod sees (`OnClientConnect`). Clients that stay in the connecting stage, like the attacker in the log, are kicked when the block starts but can connect again: only the network protection keeps them out.
+- With the network protection off, a block refuses new connections only from clients that SourceMod sees (`OnClientConnect`). Clients that stay in the connecting stage, are kicked when the block starts but can connect again: only the network protection keeps them out.
 
 ## Installation
 
 1. Download the latest release and extract it into your `cstrike` folder. It contains `addons/sourcemod/...`.
 2. Restart the server or change the map.
-3. Check `addons/sourcemod/logs/packet_shield_YYYYMMDD.log`. The first line names the platform, for example `Packet Shield 1.0.0 on Linux 32-bit.`, followed by `Network protection on (size check: yes, decompress check: yes, header check: yes)` or the reason it is off.
+3. Check `addons/sourcemod/logs/packet_shield_YYYYMMDD.log`. The first time the plugin loads it names the platform, for example `Packet Shield 1.0.1 on Linux 32-bit.`, followed by `Network protection on (size check: yes, decompress check: yes, header check: yes)` or the reason it is off. These lines are written again only when something in them changes (a new version, a protection that turns off), not on every restart. `sm_packetshield_list` shows the same status at any time.
 
 The cvars are written to `cfg/sourcemod/packet_shield.cfg` the first time the plugin loads.
 
-When upgrading, keep your own `addons/sourcemod/configs/packet_shield/whitelist.txt`: extracting a new zip over the old install replaces it with the empty default.
+The zip does not include the whitelist file, so extracting a new version over an old install keeps your list.
 
 Kick and reject messages are translated in `addons/sourcemod/translations/packet_shield.phrases.txt` (English and Spanish).
 
@@ -86,9 +87,9 @@ Kick and reject messages are translated in `addons/sourcemod/translations/packet
 
 | Command | Access | Description |
 |---|---|---|
-| `sm_packetshield_list` | ban | Lists the blocked IPs, the reason and the time left (first 50). |
+| `sm_packetshield_list` | ban | Shows the status (platform and what is on) and lists the blocked IPs, the reason and the time left (first 50). |
 | `sm_packetshield_block <ip> [minutes]` | ban | Blocks an IP in memory (default: `sm_packetshield_block_minutes`) and kicks its clients. Never shortens a longer block. |
-| `sm_packetshield_unblock <ip>` | ban | Removes a block and the engine IP ban of that IP (also from `banned_ip.cfg`), whoever made it. With SourceBans++, it also removes the SourceBans ban of that IP if the admin has the unban permission. |
+| `sm_packetshield_unblock <ip>` | ban | Lifts Packet Shield's block of that IP, its connection refusal, its strike counters and any kick or ban still waiting for the next frame. With the unban permission it also asks SourceMod (`RemoveBan`) to remove the IP ban of that IP, whoever made it, and with SourceBans++ asks SourceBans too. A ban plugin can handle or refuse that request, and SourceMod gives no way to read the engine's ban list back, so the command reports a request, not a confirmed removal (check with `listip`). |
 | `sm_packetshield_history <ip>` | ban | Attacks recorded from an IP: count, first and last date, last SteamIDs. |
 | `sm_packetshield_reload` | config | Reloads the whitelist. |
 
@@ -96,7 +97,7 @@ Kick and reject messages are translated in `addons/sourcemod/translations/packet
 
 | Cvar | Default | Range | Description |
 |---|---|---|---|
-| `sm_packetshield_version` | `1.0.0` | | Plugin version (read only). |
+| `sm_packetshield_version` | `1.0.1` | | Plugin version (read only). |
 | `sm_packetshield_net` | `1` | 0 to 1 | Network protection: drop malformed packets, block attacking IPs. |
 | `sm_packetshield_malformed_strikes` | `3` | 1 to 1000 | Malformed packets from one IP that trigger a block. |
 | `sm_packetshield_malformed_window` | `10` | 1 to 10 | Seconds in which malformed packets are counted. |
@@ -124,7 +125,9 @@ An engine IP ban also refuses RCON from that IP: whitelist your own IP if you te
 
 ## Whitelist
 
-`addons/sourcemod/configs/packet_shield/whitelist.txt`: one IPv4 address or CIDR range per line (`203.0.113.7`, `203.0.113.0/24`). Whitelisted IPs never get strikes and are never blocked or banned. Impossible compressed packets from them are still dropped, because they can never be legitimate. Loopback (`127.0.0.0/8`) is always exempt. Reload with `sm_packetshield_reload`.
+`addons/sourcemod/configs/packet_shield/whitelist.txt`: one IPv4 address or CIDR range per line (`203.0.113.7`, `203.0.113.0/24`). Packet Shield creates the file the first time it loads, and the release zip does not carry it, so an update never replaces your list. Whitelisted IPs never get strikes and are never blocked or banned, and `sm_packetshield_block` refuses them. Impossible compressed packets from them are still dropped, because they can never be legitimate. Loopback (`127.0.0.0/8`) is always exempt.
+
+Reload with `sm_packetshield_reload`. IPs that the new list covers are released from their block (a ban is not touched). On a reload, a missing or unreadable file keeps the previous list; a readable file with no entries clears it.
 
 ## How it works
 

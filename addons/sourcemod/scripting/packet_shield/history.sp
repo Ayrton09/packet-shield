@@ -175,3 +175,73 @@ stock bool PS_HistoryParseLine(const char[] line, int now)
 	strcopy(g_HistSteam[i], sizeof(g_HistSteam[]), StrEqual(parts[4], "-") ? "" : parts[4]);
 	return true;
 }
+
+/**
+ * Moves a fully written temporary file over the real one without ever losing a complete copy.
+ * Linux (and Windows when there is no file yet) replaces it in one rename. Otherwise the current file
+ * is first renamed to <path>.bak, the new one takes its place, and only then the .bak is deleted; if
+ * the second rename fails the .bak is put back. Returns false (keeping the .tmp) on any failure.
+ */
+stock bool PS_ReplaceFile(const char[] tmp, const char[] path)
+{
+	if (RenameFile(path, tmp))
+	{
+		return true;
+	}
+	char bak[PLATFORM_MAX_PATH];
+	FormatEx(bak, sizeof(bak), "%s.bak", path);
+	if (FileExists(bak) && !DeleteFile(bak))
+	{
+		LogError("Could not replace %s: %s cannot be deleted", path, bak);
+		return false;
+	}
+	if (FileExists(path) && !RenameFile(bak, path))
+	{
+		LogError("Could not replace %s: it cannot be renamed to %s", path, bak);
+		return false;
+	}
+	if (!RenameFile(path, tmp))
+	{
+		if (FileExists(bak) && !RenameFile(path, bak))
+		{
+			LogError("Could not rename %s to %s, nor put %s back: both copies are kept", tmp, path, bak);
+		}
+		else
+		{
+			LogError("Could not rename %s to %s: the previous file is kept", tmp, path);
+		}
+		return false;
+	}
+	if (FileExists(bak))
+	{
+		DeleteFile(bak);
+	}
+	return true;
+}
+
+/**
+ * When the real file is missing, a save was cut in the middle of PS_ReplaceFile: the complete copy is
+ * the .tmp (written and flushed before any rename) or else the .bak (the previous file). Returns false
+ * if such a copy exists but could not be renamed back, so the caller does not overwrite it.
+ */
+stock bool PS_RecoverTmp(const char[] path)
+{
+	if (FileExists(path))
+	{
+		return true;
+	}
+	char tmp[PLATFORM_MAX_PATH], bak[PLATFORM_MAX_PATH];
+	FormatEx(tmp, sizeof(tmp), "%s.tmp", path);
+	FormatEx(bak, sizeof(bak), "%s.bak", path);
+	if (FileExists(tmp) && RenameFile(path, tmp))
+	{
+		LogError("Recovered %s from %s", path, tmp);
+		return true;
+	}
+	if (FileExists(bak) && RenameFile(path, bak))
+	{
+		LogError("Recovered %s from %s", path, bak);
+		return true;
+	}
+	return !FileExists(tmp) && !FileExists(bak);
+}

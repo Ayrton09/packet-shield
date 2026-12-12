@@ -92,25 +92,29 @@ bool Bans_Add(int ip, int minutes, int reason, int userid)
 }
 
 /**
- * Removes the engine IP ban of an IP through SourceMod (also from banned_ip.cfg), whoever made it.
- * With SourceBans++, also removes its SourceBans ban when `sourceBans` is true (the admin has the
- * unban permission).
+ * RF22: asks SourceMod's RemoveBan to remove the IP ban of an IP, whoever made it. Ban plugins can
+ * handle or refuse the request through OnRemoveBan; when none does, SourceMod runs removeip and writeip
+ * itself. RemoveBan returns true for IP bans even when a plugin handled the request, and SourceMod has
+ * no way to read the engine's ban list back, so the result cannot be confirmed: callers report a
+ * request, never a removal. SourceBans++ does not use OnRemoveBan, so it is asked with its own
+ * sm_unban (it applies its own rules). The caller checks the unban permission.
  *
- * @return          True if SourceBans++ was asked to remove the ban.
+ * @param source    Client that asked (0 = console), passed to the ban plugins.
+ * @return          True if SourceBans++ was asked too.
  */
-bool Bans_Remove(int ip, bool sourceBans)
+bool Bans_Remove(int ip, int source)
 {
+	char ipStr[16];
+	PS_IpToString(ip, ipStr, sizeof(ipStr));
+	RemoveBan(ipStr, BANFLAG_IP, "sm_packetshield", source);
+	// Forget this session's record: if a ban plugin kept the ban, banning the IP again later only
+	// repeats an addip (harmless), while a stale record would skip a needed ban.
 	int idx = Bans_Find(ip);
 	if (idx != -1)
 	{
 		g_Bans.Erase(idx);
 	}
-	char ipStr[16];
-	PS_IpToString(ip, ipStr, sizeof(ipStr));
-	RemoveBan(ipStr, BANFLAG_IP, "sm_packetshield");
-	ServerCommand("removeip %s", ipStr);
-	ServerCommand("writeip");
-	if (sourceBans && Bans_UseSourceBans())
+	if (Bans_UseSourceBans())
 	{
 		ServerCommand("sm_unban %s Packet Shield unblock", ipStr);
 		return true;

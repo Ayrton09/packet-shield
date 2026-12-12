@@ -42,13 +42,14 @@ int g_HdrStrikes;
 int g_HdrWindowMs;
 int g_PpsLimit;
 
-// Strike attribution (see plan D4).
-bool g_BadPending;
-Address g_BadSrc;
-int g_LastFromIp;
+// Strike attribution (RF3, see PS_AttributeBad). No engine pointer is kept between calls: the packet
+// pointer is only used between the pre-hook and the post-hook of the same NET_ReceiveDatagram call.
+bool g_InReceive;			// inside a NET_ReceiveDatagram call
+Address g_CurrentPacket;	// that call's netpacket_t (only valid while g_InReceive)
+bool g_ReceiveLoopOpen;		// the last call returned a packet that the engine is now processing
+int g_LastFromIp;			// that packet's sender
 int g_LastFromPort;
-Address g_KnownPacket;		// the engine reuses one netpacket_t per socket; remembered from the last call
-char g_NetOffReason[192];	// why the network protection is unavailable (RF32)
+bool g_DecompHandled;		// Detour_Decomp_Pre already handled this call (the post-hook still runs)
 bool g_DHooksUsable = true;	// false when nothing may be hooked (64-bit servers, no DHooks, no platform)
 
 void Net_Init()
@@ -104,8 +105,11 @@ int Net_ReadOffsetChecked(GameData gd, const char[] name, int fallback, bool &ok
 void Net_Off(const char[] reason)
 {
 	strcopy(g_NetOffReason, sizeof(g_NetOffReason), reason);
-	PS_Log("Network protection off: %s The other modules keep working.", reason);
-	LogError("Network protection off: %s The other modules keep working.", reason);
+	PS_StartupLog("Network protection off: %s The other modules keep working.", reason);
+	if (!g_StartupPhase)
+	{
+		LogError("Network protection off: %s The other modules keep working.", reason);
+	}
 }
 
 void Net_Setup()
@@ -116,7 +120,6 @@ void Net_Setup()
 	GameData gd = FileExists(path) ? new GameData("packet_shield.games") : null;
 	if (gd == null)
 	{
-		PS_Log("Packet Shield %s.", PLUGIN_VERSION);
 		g_DHooksUsable = false;
 		Net_Off("gamedata packet_shield.games.txt is missing.");
 		return;
@@ -127,7 +130,6 @@ void Net_Setup()
 	// RF32: platform and package first, then what is active.
 	char platformName[32];
 	PS_PlatformName(g_Platform, platformName, sizeof(platformName));
-	PS_Log("Packet Shield %s on %s.", PLUGIN_VERSION, platformName);
 
 	// RF29: on 64-bit servers nothing is hooked. SourceMod has no 64-bit DHooks for Linux, and its
 	// 64-bit DHooks for Windows returns wrong values from detoured functions and passes callbacks a
@@ -204,7 +206,7 @@ void Net_SetActive(bool active)
 {
 	if (!g_NetAvailable)
 	{
-		if (active && g_NetOffReason[0] != '\0')
+		if (active && g_NetOffReason[0] != '\0' && !g_StartupPhase)
 		{
 			PS_Log("Network protection stays off: %s", g_NetOffReason);
 		}
@@ -217,7 +219,13 @@ void Net_SetActive(bool active)
 
 	if (active)
 	{
-		bool ok = g_DtReceive.Enable(Hook_Post, Detour_Receive_Post);
+		Net_ResetState();
+		bool recvPre = g_DtReceive.Enable(Hook_Pre, Detour_Receive_Pre);
+		bool ok = recvPre && g_DtReceive.Enable(Hook_Post, Detour_Receive_Post);
+		if (recvPre && !ok)
+		{
+			g_DtReceive.Disable(Hook_Pre, Detour_Receive_Pre);
+		}
 		if (ok && g_SizeAvailable && !g_DtSize.Enable(Hook_Post, Detour_Size_Post))
 		{
 			PS_Log("Warning: could not enable the COM_GetUncompressedSize detour.");
@@ -247,6 +255,7 @@ void Net_SetActive(bool active)
 			if (ok)
 			{
 				g_DtReceive.Disable(Hook_Post, Detour_Receive_Post);
+				g_DtReceive.Disable(Hook_Pre, Detour_Receive_Pre);
 			}
 			if (ok && g_SizeAvailable)
 			{
@@ -265,14 +274,14 @@ void Net_SetActive(bool active)
 			Net_Off("a detour could not be enabled.");
 			return;
 		}
-		g_BadPending = false;
 		g_NetActive = true;
-		PS_Log("Network protection on (size check: %s, decompress check: %s, header check: %s).",
+		PS_StartupLog("Network protection on (size check: %s, decompress check: %s, header check: %s).",
 			g_SizeAvailable ? "yes" : "no", g_DecompAvailable ? "yes" : "no", g_HdrAvailable ? "yes" : "no");
 	}
 	else
 	{
 		g_DtReceive.Disable(Hook_Post, Detour_Receive_Post);
+		g_DtReceive.Disable(Hook_Pre, Detour_Receive_Pre);
 		if (g_SizeAvailable)
 		{
 			g_DtSize.Disable(Hook_Post, Detour_Size_Post);
@@ -287,15 +296,46 @@ void Net_SetActive(bool active)
 			g_DtHeader.Disable(Hook_Post, Detour_Header_Post);
 		}
 		g_NetActive = false;
-		g_BadPending = false;
-		PS_Log("Network protection off (sm_packetshield_net 0).");
+		Net_ResetState();
+		PS_StartupLog("Network protection off (sm_packetshield_net 0).");
 	}
 }
 
-void Net_MarkBad(Address src)
+void Net_ResetState()
 {
-	g_BadPending = true;
-	g_BadSrc = src;
+	g_InReceive = false;
+	g_CurrentPacket = Address_Null;
+	g_ReceiveLoopOpen = false;
+	g_LastFromIp = 0;
+	g_LastFromPort = 0;
+	g_DecompHandled = false;
+}
+
+// RF1, RF2: a malformed packet or failed decompression, struck right away against its sender.
+void Net_MarkBad()
+{
+	float now = GetEngineTime();
+	switch (PS_AttributeBad(g_InReceive, g_ReceiveLoopOpen))
+	{
+		case PS_ATTR_CURRENT:
+		{
+			// The sender is filled in right after recvfrom, before any decompression.
+			if (g_CurrentPacket != Address_Null && PS_Load32(PS_Ptr(g_CurrentPacket, g_OffFromType)) == PS_NA_IP)
+			{
+				int ip = PS_IpFromNetBytes(PS_Load32(PS_Ptr(g_CurrentPacket, g_OffFromIp)));
+				int port = PS_PortFromNetBytes(PS_Load16(PS_Ptr(g_CurrentPacket, g_OffFromPort)));
+				Net_StrikeMalformed(ip, port, now);
+			}
+		}
+		case PS_ATTR_LAST:
+		{
+			Net_StrikeMalformed(g_LastFromIp, g_LastFromPort, now);
+		}
+		default:
+		{
+			PS_LogCapped("A failed decompression outside the packet loop was not tied to any sender: no strike");
+		}
+	}
 }
 
 // RF1, RF2, RF3: one malformed strike for an IP.
@@ -319,63 +359,59 @@ void Net_StrikeMalformed(int ip, int port, float now)
 	}
 }
 
+public MRESReturn Detour_Receive_Pre(DHookReturn hReturn, DHookParam hParams)
+{
+	PS_RecvEnter(g_InReceive);
+	g_CurrentPacket = hParams.GetAddress(2);
+	return MRES_Ignored;
+}
+
 public MRESReturn Detour_Receive_Post(DHookReturn hReturn, DHookParam hParams)
 {
+	g_CurrentPacket = Address_Null;
 	bool received = hReturn.Value;
-	if (!received && !g_BadPending)
+	Address packet = hParams.GetAddress(2);
+	if (!received || packet == Address_Null)
 	{
+		PS_RecvLeave(g_InReceive, g_ReceiveLoopOpen, false);
 		return MRES_Ignored;
 	}
-
-	Address packet = hParams.GetAddress(2);
-	if (packet != Address_Null)
+	if (PS_Load32(PS_Ptr(packet, g_OffFromType)) != PS_NA_IP)
 	{
-		g_KnownPacket = packet;
-	}
-	if (packet == Address_Null || PS_Load32(PS_Ptr(packet, g_OffFromType)) != PS_NA_IP)
-	{
-		g_BadPending = false;
+		// Not from an IPv4 sender (loopback): the engine processes it, but it belongs to no IP.
+		g_LastFromIp = 0;
+		g_LastFromPort = 0;
+		PS_RecvLeave(g_InReceive, g_ReceiveLoopOpen, true);
 		return MRES_Ignored;
 	}
 
 	int ip = PS_IpFromNetBytes(PS_Load32(PS_Ptr(packet, g_OffFromIp)));
 	int port = PS_PortFromNetBytes(PS_Load16(PS_Ptr(packet, g_OffFromPort)));
 	float now = GetEngineTime();
-
-	if (g_BadPending)
-	{
-		// D4: inside this packet's buffer -> this sender; otherwise it came from netchan processing
-		// of the previous packet.
-		g_BadPending = false;
-		Address data = PS_LoadPtr(PS_Ptr(packet, g_OffData));
-		int wire = PS_Load32(PS_Ptr(packet, g_OffWiresize));
-		int diff = PS_PtrDiff(g_BadSrc, data);
-		if (diff >= 0 && diff <= wire)
-		{
-			Net_StrikeMalformed(ip, port, now);
-		}
-		else
-		{
-			Net_StrikeMalformed(g_LastFromIp, g_LastFromPort, now);
-		}
-	}
-
-	if (!received)
-	{
-		return MRES_Ignored;
-	}
-
-	g_LastFromIp = ip;
-	g_LastFromPort = port;
 	if (now >= g_NextExpiryScan)
 	{
 		PS_Maintenance(now);
 	}
 
+	if (Net_ShouldDrop(packet, ip, port, now))
+	{
+		PS_RecvLeave(g_InReceive, g_ReceiveLoopOpen, false);
+		hReturn.Value = false;
+		return MRES_Override;
+	}
+	g_LastFromIp = ip;
+	g_LastFromPort = port;
+	PS_RecvLeave(g_InReceive, g_ReceiveLoopOpen, true);
+	return MRES_Ignored;
+}
+
+// RF5, RF6, RF14, RF16: whether a received packet must be dropped before the engine sees it.
+bool Net_ShouldDrop(Address packet, int ip, int port, float now)
+{
 	int slot = PS_IpSlot(ip, now, true);
 	if (slot == -1)
 	{
-		return MRES_Ignored;
+		return false;
 	}
 
 	// RF6: drop everything from a blocked IP before the netchan or the query handler sees it.
@@ -383,15 +419,13 @@ public MRESReturn Detour_Receive_Post(DHookReturn hReturn, DHookParam hParams)
 	{
 		g_IpDropMin[slot]++;
 		g_IpDropTotal[slot]++;
-		hReturn.Value = false;
-		return MRES_Override;
+		return true;
 	}
 
 	// RF14, RF16: connect packets
 	if (Connections_OnPacket(packet, slot, ip, port, now))
 	{
-		hReturn.Value = false;
-		return MRES_Override;
+		return true;
 	}
 
 	// RF5
@@ -403,11 +437,10 @@ public MRESReturn Detour_Receive_Post(DHookReturn hReturn, DHookParam hParams)
 			char detail[64];
 			FormatEx(detail, sizeof(detail), "%d packets in the last second", rate);
 			PS_BlockIp(slot, ip, port, PS_REASON_FLOOD, g_CvFloodBlockSeconds.FloatValue, detail);
-			hReturn.Value = false;
-			return MRES_Override;
+			return true;
 		}
 	}
-	return MRES_Ignored;
+	return false;
 }
 
 /**
@@ -417,12 +450,12 @@ public MRESReturn Detour_Receive_Post(DHookReturn hReturn, DHookParam hParams)
  */
 bool Net_IsFromBlockedSender(Address src)
 {
-	if (g_KnownPacket == Address_Null || src != PS_Ptr(PS_LoadPtr(PS_Ptr(g_KnownPacket, g_OffData)), 4) || PS_Load32(PS_Ptr(g_KnownPacket, g_OffFromType)) != PS_NA_IP)
+	if (!g_InReceive || g_CurrentPacket == Address_Null || src != PS_Ptr(PS_LoadPtr(PS_Ptr(g_CurrentPacket, g_OffData)), 4) || PS_Load32(PS_Ptr(g_CurrentPacket, g_OffFromType)) != PS_NA_IP)
 	{
 		return false;
 	}
 	float now = GetEngineTime();
-	int slot = PS_IpSlot(PS_IpFromNetBytes(PS_Load32(PS_Ptr(g_KnownPacket, g_OffFromIp))), now, false);
+	int slot = PS_IpSlot(PS_IpFromNetBytes(PS_Load32(PS_Ptr(g_CurrentPacket, g_OffFromIp))), now, false);
 	if (slot == -1 || g_IpBlockUntil[slot] <= now)
 	{
 		return false;
@@ -452,7 +485,7 @@ public MRESReturn Detour_Size_Post(DHookReturn hReturn, DHookParam hParams)
 	}
 	if (PS_IsImpossibleCompressedSize(PS_Load32(src), declared, len))
 	{
-		Net_MarkBad(src);
+		Net_MarkBad();
 		hReturn.Value = -1;
 		return MRES_Override;
 	}
@@ -461,6 +494,7 @@ public MRESReturn Detour_Size_Post(DHookReturn hReturn, DHookParam hParams)
 
 public MRESReturn Detour_Decomp_Pre(DHookReturn hReturn, DHookParam hParams)
 {
+	g_DecompHandled = false;
 	Address src = hParams.GetAddress(3);
 	int len = hParams.Get(4);
 	if (src == Address_Null || len < 8)
@@ -469,6 +503,7 @@ public MRESReturn Detour_Decomp_Pre(DHookReturn hReturn, DHookParam hParams)
 	}
 	if (Net_IsFromBlockedSender(src))
 	{
+		g_DecompHandled = true;
 		hReturn.Value = false;
 		return MRES_Supercede;
 	}
@@ -502,7 +537,8 @@ public MRESReturn Detour_Decomp_Pre(DHookReturn hReturn, DHookParam hParams)
 
 	if (PS_IsImpossibleCompressedSize(magic, declared, len))
 	{
-		Net_MarkBad(src);
+		Net_MarkBad();
+		g_DecompHandled = true;
 		hReturn.Value = false;
 		return MRES_Supercede;
 	}
@@ -511,9 +547,15 @@ public MRESReturn Detour_Decomp_Pre(DHookReturn hReturn, DHookParam hParams)
 
 public MRESReturn Detour_Decomp_Post(DHookReturn hReturn, DHookParam hParams)
 {
+	// A call the pre-hook already handled (blocked sender or impossible size) is not counted twice.
+	if (g_DecompHandled)
+	{
+		g_DecompHandled = false;
+		return MRES_Ignored;
+	}
 	if (!hReturn.Value)
 	{
-		Net_MarkBad(hParams.GetAddress(3));
+		Net_MarkBad();
 	}
 	return MRES_Ignored;
 }

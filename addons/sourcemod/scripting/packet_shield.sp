@@ -11,7 +11,7 @@
 #pragma semicolon 1
 #pragma newdecls required
 
-#define PLUGIN_VERSION "1.0.0"
+#define PLUGIN_VERSION "1.0.1"
 
 public Plugin myinfo =
 {
@@ -24,6 +24,9 @@ public Plugin myinfo =
 
 // Shared between modules.
 bool g_NetActive;					// network detours are enabled right now (RF11)
+char g_NetOffReason[192];			// why the network protection is unavailable (RF32)
+bool g_NameCleaningInEngine;		// the CBaseClient::SetName detour is on (RF16, RF32)
+ConVar g_CvConnEnabled;
 ConVar g_CvBlockMinutes;
 ConVar g_CvFloodBlockSeconds;
 bool g_Hibernating;

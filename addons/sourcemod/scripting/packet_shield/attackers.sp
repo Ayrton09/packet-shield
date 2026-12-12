@@ -42,6 +42,7 @@ void Attackers_Init()
 public void OnConfigsExecuted()
 {
 	g_ConfigsReady = true;
+	PS_StartupFlush();
 	Attackers_CleanupLogs();
 }
 
@@ -61,6 +62,101 @@ void PS_Log(const char[] fmt, any ...)
 	char path[PLATFORM_MAX_PATH];
 	PS_LogPath(PS_GENERAL_PREFIX, path, sizeof(path));
 	LogToFileEx(path, "%s", buffer);
+}
+
+// RF32: the startup status (platform and what is on) is built once, after the configs ran, from the
+// real state, and written to the log only the first time and when it changes, so servers that
+// restart often do not repeat it. sm_packetshield_list shows the same status.
+#define PS_STARTUP_FILE "data/packet_shield/startup.txt"
+bool g_StartupPhase = true;		// from plugin load until the first OnConfigsExecuted
+
+// Status messages while loading are not logged: the status built at the end replaces them.
+void PS_StartupLog(const char[] fmt, any ...)
+{
+	if (g_StartupPhase)
+	{
+		return;
+	}
+	char buffer[512];
+	VFormat(buffer, sizeof(buffer), fmt, 2);
+	PS_Log("%s", buffer);
+}
+
+void PS_BuildStatus(char[] out, int maxlen)
+{
+	char platformName[32], line[384];
+	PS_PlatformName(g_Platform, platformName, sizeof(platformName));
+	FormatEx(out, maxlen, "Packet Shield %s on %s.\n", PLUGIN_VERSION, platformName);
+	if (g_NetActive)
+	{
+		strcopy(line, sizeof(line), "Network protection on (size check: yes, decompress check: yes, header check: yes).");
+	}
+	else if (g_NetOffReason[0] != '\0')
+	{
+		FormatEx(line, sizeof(line), "Network protection off: %s The other modules keep working.", g_NetOffReason);
+	}
+	else
+	{
+		strcopy(line, sizeof(line), "Network protection off (sm_packetshield_net 0).");
+	}
+	StrCat(out, maxlen, line);
+	StrCat(out, maxlen, "\n");
+	bool conn = g_CvConnEnabled.BoolValue;
+	StrCat(out, maxlen, conn ? "Connection protection on (sm_packetshield_connections).\n" : "Connection protection off (sm_packetshield_connections 0).\n");
+	if (conn)
+	{
+		StrCat(out, maxlen, g_NameCleaningInEngine ? "Name cleaning in the engine on.\n"
+			: "Name cleaning after the fact: CBaseClient::SetName could not be hooked, so names are cleaned right after they are applied and the game may announce a dirty name once.\n");
+	}
+}
+
+void PS_StartupFlush()
+{
+	if (!g_StartupPhase)
+	{
+		return;
+	}
+	g_StartupPhase = false;
+	char status[1024];
+	PS_BuildStatus(status, sizeof(status));
+
+	char path[PLATFORM_MAX_PATH];
+	BuildPath(Path_SM, path, sizeof(path), PS_STARTUP_FILE);
+	char previous[1024];
+	File f = OpenFile(path, "r");
+	if (f != null)
+	{
+		char line[256];
+		while (f.ReadLine(line, sizeof(line)))
+		{
+			StrCat(previous, sizeof(previous), line);
+		}
+		delete f;
+	}
+	if (StrEqual(previous, status))
+	{
+		return;
+	}
+
+	char lines[8][256];
+	int n = ExplodeString(status, "\n", lines, sizeof(lines), sizeof(lines[]));
+	for (int i = 0; i < n; i++)
+	{
+		if (lines[i][0] != '\0')
+		{
+			PS_Log("%s", lines[i]);
+		}
+	}
+	if (g_NetOffReason[0] != '\0')
+	{
+		LogError("Network protection off: %s The other modules keep working.", g_NetOffReason);
+	}
+	f = OpenFile(path, "w");
+	if (f != null)
+	{
+		f.WriteString(status, false);
+		delete f;
+	}
 }
 
 // RF28: general log lines about blocks, kicks and bans, at most PS_GENERAL_LINES_PER_MINUTE a minute.
@@ -165,7 +261,13 @@ void Attackers_LoadHistory()
 {
 	char path[PLATFORM_MAX_PATH];
 	BuildPath(Path_SM, path, sizeof(path), PS_HISTORY_FILE);
-	PS_RecoverTmp(path);
+	if (!PS_RecoverTmp(path))
+	{
+		// A complete copy is still in the .tmp or .bak file: never overwrite it with a new save.
+		g_HistoryReadFailed = true;
+		LogError("Could not recover %s: history will not be saved until the plugin is reloaded", path);
+		return;
+	}
 	File f = OpenFile(path, "r");
 	if (f == null)
 	{
@@ -188,8 +290,9 @@ void Attackers_LoadHistory()
 		}
 	}
 	delete f;
-	PS_HistoryPrune(GetTime());
+	// Entries that expired while the server was off are removed from the file at the next save.
 	g_HistDirty = false;
+	PS_HistoryPrune(GetTime());
 }
 
 void Attackers_SaveHistory()
@@ -226,45 +329,6 @@ void Attackers_SaveHistory()
 	if (PS_ReplaceFile(tmp, path))
 	{
 		g_HistDirty = false;
-	}
-}
-
-/**
- * Moves a fully written temporary file over the real one, so a crash in the middle of a save can
- * never leave a truncated file. Returns false (and keeps the old file) if the move fails.
- */
-bool PS_ReplaceFile(const char[] tmp, const char[] path)
-{
-	// Linux replaces the file in one step. Windows refuses to rename over an existing file: delete it
-	// first (PS_RecoverTmp picks up the .tmp if the server stops in between).
-	if (RenameFile(path, tmp))
-	{
-		return true;
-	}
-	if (FileExists(path) && !DeleteFile(path))
-	{
-		LogError("Could not replace %s", path);
-		return false;
-	}
-	if (!RenameFile(path, tmp))
-	{
-		LogError("Could not rename %s to %s", tmp, path);
-		return false;
-	}
-	return true;
-}
-
-/**
- * If a save was cut between deleting the old file and renaming the new one, only the complete .tmp
- * is left: use it.
- */
-void PS_RecoverTmp(const char[] path)
-{
-	char tmp[PLATFORM_MAX_PATH];
-	FormatEx(tmp, sizeof(tmp), "%s.tmp", path);
-	if (!FileExists(path) && FileExists(tmp) && RenameFile(path, tmp))
-	{
-		LogError("Recovered %s from %s", path, tmp);
 	}
 }
 
@@ -423,6 +487,8 @@ void Attackers_Tick(float now)
 public void OnMapEnd()
 {
 	Attackers_SaveHistory();
+	// RF3: a map change is outside any packet loop.
+	Net_ResetState();
 }
 
 public void OnPluginEnd()
