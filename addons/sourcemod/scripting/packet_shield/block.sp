@@ -17,9 +17,9 @@ float g_TimeBase;
 
 void Block_Init()
 {
-	g_CvBlockMinutes = CreateConVar("sm_packetshield_block_minutes", "30", "With sm_packetshield_action 0: minutes an IP stays blocked (in memory) for malformed packets or invalid headers.", _, true, 1.0, true, 10080.0);
+	g_CvBlockMinutes = CreateConVar("sm_packetshield_block_minutes", "30", "With sm_packetshield_action 0: minutes an IP stays blocked (in memory) for malformed packets or bad packet checksums.", _, true, 1.0, true, 10080.0);
 	g_CvFloodBlockSeconds = CreateConVar("sm_packetshield_flood_block_seconds", "120", "Seconds an IP stays blocked for packet floods, and seconds new connections are refused after a connection flood.", _, true, 10.0, true, 86400.0);
-	g_CvAction = CreateConVar("sm_packetshield_action", "1", "What to do with an IP that sends malformed packets or invalid headers: 0 = kick and block it in memory for sm_packetshield_block_minutes, 1 = kick and ban it for sm_packetshield_ban_minutes. Floods never ban.", _, true, 0.0, true, 1.0);
+	g_CvAction = CreateConVar("sm_packetshield_action", "1", "What to do with an IP that sends malformed packets or packets with a bad checksum: 0 = kick and block it in memory for sm_packetshield_block_minutes, 1 = kick and ban it for sm_packetshield_ban_minutes. Floods never ban.", _, true, 0.0, true, 1.0);
 	g_CvBanMinutes = CreateConVar("sm_packetshield_ban_minutes", "30", "Ban length in minutes with sm_packetshield_action 1 (0 = permanent, stored in banned_ip.cfg).", _, true, 0.0, true, 525600.0);
 
 	g_Whitelist = new ArrayList(2);
@@ -56,7 +56,7 @@ void PS_ReasonName(int reason, char[] out, int maxlen)
 	switch (reason)
 	{
 		case PS_REASON_MALFORMED: strcopy(out, maxlen, "malformed packets");
-		case PS_REASON_HEADER: strcopy(out, maxlen, "invalid packet headers");
+		case PS_REASON_HEADER: strcopy(out, maxlen, "bad packet checksums");
 		case PS_REASON_FLOOD: strcopy(out, maxlen, "packet flood");
 		case PS_REASON_MANUAL: strcopy(out, maxlen, "admin");
 		default: strcopy(out, maxlen, "unknown");
@@ -576,6 +576,12 @@ public Action Cmd_List(int client, int args)
 	if (!g_NetActive && g_NetOffReason[0] != '\0')
 	{
 		ReplyToCommand(client, "[Packet Shield] Network protection is off: %s", g_NetOffReason);
+	}
+	if (g_NetActive)
+	{
+		char cks[64];
+		Net_ChecksumStateName(cks, sizeof(cks));
+		ReplyToCommand(client, "[Packet Shield] Header check: %s.", cks);
 	}
 	float now = GetEngineTime();
 	int total = 0;

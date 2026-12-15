@@ -733,3 +733,54 @@ stock bool PS_IsLogTooOld(const char[] file, const char[] prefix, int todayDays,
 	}
 	return todayDays - PS_DaysFromCivil(y, m, d) > keepDays;
 }
+
+// RF4: the engine's packet checksum (CNetChan::ProcessPacketHeader). It is the standard CRC32
+// (zlib) of the bytes after the 11-byte header (sequence, ack, flags, checksum), folded to 16 bits
+// as low ^ high. A rejected header whose checksum is right was a duplicate, out-of-order or
+// stale packet, which the engine drops silently; only a wrong checksum is printed to the console.
+#define PS_HDR_SIZE 11
+#define PS_HDR_CHECKSUM_AT 9
+
+int g_CrcTable[256];
+bool g_CrcReady;
+
+stock void PS_CrcInit()
+{
+	if (g_CrcReady)
+	{
+		return;
+	}
+	for (int n = 0; n < 256; n++)
+	{
+		int c = n;
+		for (int k = 0; k < 8; k++)
+		{
+			c = (c & 1) ? (0xEDB88320 ^ (c >>> 1)) : (c >>> 1);
+		}
+		g_CrcTable[n] = c;
+	}
+	g_CrcReady = true;
+}
+
+stock int PS_CrcByte(int crc, int b)
+{
+	return g_CrcTable[(crc ^ b) & 0xFF] ^ (crc >>> 8);
+}
+
+// Folds a finished CRC32 (already inverted) to the 16-bit packet checksum.
+stock int PS_CrcFold(int crc)
+{
+	return (crc & 0xFFFF) ^ ((crc >>> 16) & 0xFFFF);
+}
+
+// Packet checksum of bytes[from..to), for the tests and for buffers already in memory.
+stock int PS_PacketChecksum(const int[] bytes, int from, int to)
+{
+	PS_CrcInit();
+	int crc = 0xFFFFFFFF;
+	for (int i = from; i < to; i++)
+	{
+		crc = PS_CrcByte(crc, bytes[i] & 0xFF);
+	}
+	return PS_CrcFold(~crc);
+}

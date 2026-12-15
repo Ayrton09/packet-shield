@@ -6,7 +6,8 @@
 // - COM_GetUncompressedSize (post): impossible declared size -> -1, so the engine drops the packet
 //   without allocating memory or printing anything.
 // - COM_BufferToBufferDecompress (pre/post): same check for netchan fragments, and strikes on failure.
-// - CNetChan::ProcessPacketHeader (post): -1 means the header was rejected (bad checksum, out of order).
+// - CNetChan::ProcessPacketHeader (post): -1 means the header was rejected. Only a wrong checksum counts:
+//   duplicates, out-of-order and stale packets (bad connections, multipath tools) are dropped silently.
 
 #define PS_NA_IP 3
 
@@ -34,11 +35,28 @@ int g_OffFromPort = 8;
 int g_OffData = 24;
 int g_OffWiresize = 56;
 int g_OffSize = 52;
+int g_OffMessage = 28;
 
 // Cached cvar values (read on every packet).
 int g_BadStrikes;
 int g_BadWindowMs;
 int g_HdrStrikes;
+// RF4: the plugin's checksum is checked against packets the engine accepted (their checksum is right).
+// If one of them does not match, the header rule stops striking until the plugin reloads.
+#define PS_CKS_UNKNOWN 0
+#define PS_CKS_VERIFIED 1
+#define PS_CKS_FAILED 2
+#define PS_CKS_TO_VERIFY 16		// accepted packets that must match before "verified"
+#define PS_CKS_RECHECK_SECONDS 10.0
+#define PS_CKS_MAX_BYTES 65536		// a UDP datagram is smaller; only a packet the engine reassembled
+								// or decompressed beyond this is not checked, and it strikes
+#define PS_CKS_RIGHT 0
+#define PS_CKS_WRONG 1
+#define PS_CKS_CANNOT 2
+#define PS_CKS_TOO_LARGE 3
+int g_CksState = PS_CKS_UNKNOWN;
+int g_CksMatches;
+float g_CksNextCheck;
 int g_HdrWindowMs;
 int g_PpsLimit;
 
@@ -57,8 +75,8 @@ void Net_Init()
 	g_CvNetEnabled = CreateConVar("sm_packetshield_net", "1", "Network protection: drop malformed packets, block attacking IPs.", _, true, 0.0, true, 1.0);
 	g_CvBadStrikes = CreateConVar("sm_packetshield_malformed_strikes", "3", "Malformed packets from one IP that trigger a block.", _, true, 1.0, true, 1000.0);
 	g_CvBadWindow = CreateConVar("sm_packetshield_malformed_window", "10", "Seconds in which malformed packets are counted.", _, true, 1.0, true, 10.0);
-	g_CvHdrStrikes = CreateConVar("sm_packetshield_header_strikes", "50", "Rejected packet headers from one connection (ip:port) that trigger a block.", _, true, 5.0, true, 100000.0);
-	g_CvHdrWindow = CreateConVar("sm_packetshield_header_window", "10", "Seconds in which rejected headers are counted.", _, true, 1.0, true, 10.0);
+	g_CvHdrStrikes = CreateConVar("sm_packetshield_header_strikes", "50", "Packets with a bad checksum from one connection (ip:port) that trigger a block. Duplicated and out-of-order packets never count.", _, true, 5.0, true, 100000.0);
+	g_CvHdrWindow = CreateConVar("sm_packetshield_header_window", "10", "Seconds in which packets with a bad checksum are counted.", _, true, 1.0, true, 10.0);
 	g_CvPpsLimit = CreateConVar("sm_packetshield_pps_limit", "3000", "Packets per second from one IP that count as a flood (0 = off).", _, true, 0.0, true, 200000.0);
 
 	g_CvNetEnabled.AddChangeHook(Net_OnEnabledChanged);
@@ -167,6 +185,7 @@ void Net_Setup()
 	g_OffData = Net_ReadOffsetChecked(gd, "netpacket_t::data", g_OffData, offsetsOk);
 	g_OffWiresize = Net_ReadOffsetChecked(gd, "netpacket_t::wiresize", g_OffWiresize, offsetsOk);
 	g_OffSize = Net_ReadOffsetChecked(gd, "netpacket_t::size", g_OffSize, offsetsOk);
+	g_OffMessage = Net_ReadOffsetChecked(gd, "netpacket_t::message", g_OffMessage, offsetsOk);
 
 	g_DtReceive = DynamicDetour.FromConf(gd, "NET_ReceiveDatagram");
 	g_DtSize = DynamicDetour.FromConf(gd, "COM_GetUncompressedSize");
@@ -561,19 +580,113 @@ public MRESReturn Detour_Decomp_Post(DHookReturn hReturn, DHookParam hParams)
 }
 
 // RF4
+/**
+ * RF4: checks the header checksum of a packet the way the engine does.
+ * Returns PS_CKS_RIGHT, PS_CKS_WRONG, PS_CKS_TOO_LARGE, or PS_CKS_CANNOT (too short or unreadable).
+ */
+int Net_CheckPacketChecksum(Address packet, int &bytes)
+{
+	Address msg = PS_Ptr(packet, g_OffMessage);
+	Address data = PS_LoadPtr(msg);
+	bytes = PS_Load32(PS_Ptr(msg, 4));
+	if (data == Address_Null || bytes < PS_HDR_SIZE)
+	{
+		return PS_CKS_CANNOT;
+	}
+	if (bytes > PS_CKS_MAX_BYTES)
+	{
+		return PS_CKS_TOO_LARGE;
+	}
+	PS_CrcInit();
+	int stored = PS_Load16(PS_Ptr(data, PS_HDR_CHECKSUM_AT)) & 0xFFFF;
+	int crc = 0xFFFFFFFF;
+	int i = PS_HDR_SIZE;
+	while (i + 4 <= bytes)
+	{
+		int w = PS_Load32(PS_Ptr(data, i));
+		crc = PS_CrcByte(crc, w & 0xFF);
+		crc = PS_CrcByte(crc, (w >>> 8) & 0xFF);
+		crc = PS_CrcByte(crc, (w >>> 16) & 0xFF);
+		crc = PS_CrcByte(crc, (w >>> 24) & 0xFF);
+		i += 4;
+	}
+	while (i < bytes)
+	{
+		crc = PS_CrcByte(crc, PS_Load8(PS_Ptr(data, i)));
+		i++;
+	}
+	return PS_CrcFold(~crc) == stored ? PS_CKS_RIGHT : PS_CKS_WRONG;
+}
+
+// RF4: an accepted packet confirms (or disproves) that the plugin reads checksums like the engine.
+void Net_VerifyAccepted(Address packet)
+{
+	if (g_CksState == PS_CKS_FAILED)
+	{
+		return;
+	}
+	float now = GetEngineTime();
+	if (g_CksState == PS_CKS_VERIFIED && now < g_CksNextCheck)
+	{
+		return;
+	}
+	int bytes;
+	int result = Net_CheckPacketChecksum(packet, bytes);
+	if (result == PS_CKS_CANNOT || result == PS_CKS_TOO_LARGE)
+	{
+		return;
+	}
+	if (result == PS_CKS_WRONG)
+	{
+		g_CksState = PS_CKS_FAILED;
+		PS_Log("Warning: packet checksums could not be verified (an accepted %d-byte packet did not match; the engine may have changed): the header check no longer blocks anyone until the plugin reloads.", bytes);
+		LogError("Packet checksums could not be verified: the header check no longer blocks anyone until the plugin reloads.");
+		return;
+	}
+	if (g_CksState == PS_CKS_UNKNOWN && ++g_CksMatches >= PS_CKS_TO_VERIFY)
+	{
+		g_CksState = PS_CKS_VERIFIED;
+	}
+	g_CksNextCheck = now + PS_CKS_RECHECK_SECONDS;
+}
+
+stock void Net_ChecksumStateName(char[] out, int maxlen)
+{
+	switch (g_CksState)
+	{
+		case PS_CKS_VERIFIED: strcopy(out, maxlen, "checksums verified");
+		case PS_CKS_FAILED: strcopy(out, maxlen, "off, checksums could not be verified");
+		default: strcopy(out, maxlen, "checksums not verified yet");
+	}
+}
+
 public MRESReturn Detour_Header_Post(DHookReturn hReturn, DHookParam hParams)
 {
-	if (hReturn.Value != -1)
-	{
-		return MRES_Ignored;
-	}
 	Address packet = hParams.GetAddress(1);
 	if (packet == Address_Null || PS_Load32(PS_Ptr(packet, g_OffFromType)) != PS_NA_IP)
 	{
 		return MRES_Ignored;
 	}
+	if (hReturn.Value != -1)
+	{
+		Net_VerifyAccepted(packet);
+		return MRES_Ignored;
+	}
+	if (g_CksState == PS_CKS_FAILED)
+	{
+		return MRES_Ignored;
+	}
 	int ip = PS_IpFromNetBytes(PS_Load32(PS_Ptr(packet, g_OffFromIp)));
+	// Only a wrong checksum is an attack: the engine prints a console line for each one.
+	// Every packet up to 64 KB is checked, so a strike always means a proven bad checksum.
+	// The cost is bounded: 50 strikes block the IP and its packets are then dropped before the engine.
+	int bytes;
 	if (PS_IsExempt(ip))
+	{
+		return MRES_Ignored;
+	}
+	int check = Net_CheckPacketChecksum(packet, bytes);
+	if (check != PS_CKS_WRONG && check != PS_CKS_TOO_LARGE)
 	{
 		return MRES_Ignored;
 	}
@@ -592,7 +705,7 @@ public MRESReturn Detour_Header_Post(DHookReturn hReturn, DHookParam hParams)
 		if (slot != -1 && !PS_IsBlocked(slot, now))
 		{
 			char detail[64];
-			FormatEx(detail, sizeof(detail), "%d rejected headers in %d s on port %d", count, g_HdrWindowMs / 1000, port);
+			FormatEx(detail, sizeof(detail), "%d packets with a bad checksum in %d s on port %d", count, g_HdrWindowMs / 1000, port);
 			PS_BlockIp(slot, ip, port, PS_REASON_HEADER, g_CvBlockMinutes.FloatValue * 60.0, detail);
 		}
 	}

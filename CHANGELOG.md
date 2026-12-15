@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.0.2] - 2026-12-15
+
+### Fixed
+- A player with a bad connection could be kicked and banned for "invalid packet headers": duplicated, out-of-order and stale packets (Wi-Fi, packet loss, multipath tools like ExitLag) counted like an attack. Only packets with a broken checksum count now, checked the way the engine does. The engine drops the other rejected packets silently, so they do no harm.
+- If the plugin's checksum ever differs from the engine's on a packet the engine accepted (an engine change), the header check stops blocking anyone until the plugin reloads and the log says so. `sm_packetshield_list` shows whether checksums are verified.
+
 ## [1.0.1] - 2026-12-12
 
 ### Changed

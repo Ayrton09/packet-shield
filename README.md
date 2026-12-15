@@ -1,6 +1,6 @@
 # Packet Shield
 
-![Version](https://img.shields.io/badge/version-1.0.1-blue)
+![Version](https://img.shields.io/badge/version-1.0.2-blue)
 ![SourceMod](https://img.shields.io/badge/SourceMod-1.12%2B-orange)
 ![Games](https://img.shields.io/badge/games-CS%3AS-lightgrey)
 ![License](https://img.shields.io/badge/license-GPLv3-green)
@@ -30,10 +30,10 @@ It was written after a real attack: a fake client connected and sent thousands o
 **Network** (needs the gamedata; see [How it works](#how-it-works))
 - Drops compressed packets that declare a size their format cannot reach (LZSS more than 8:1, Snappy more than 22:1) before the engine allocates memory or prints anything.
 - Counts malformed packets (impossible sizes and failed decompressions) per IP: 3 in 10 seconds block the IP.
-- Counts rejected packet headers (bad checksum, out of order) per connection: 50 in 10 seconds block the IP. Counting per connection keeps players with a bad link behind the same NAT from adding up.
+- Counts packets with a broken checksum per connection: 50 in 10 seconds block the IP. The plugin checks the checksum the way the engine does, so duplicated, out-of-order and stale packets (a bad connection, Wi-Fi, or multipath tools like ExitLag) never count: the engine drops those silently and they do no harm. Counting per connection keeps players behind the same NAT from adding up.
 - Packet floods: more than 3000 packets per second from one IP block it for 2 minutes.
 - While an IP is blocked, its packets are dropped the moment they arrive, before the netchan or the query handler sees them, without a console line per packet.
-- Malformed packets or bad headers: every client from that IP is kicked, including clients still in the connecting stage that SourceMod cannot see, and the IP is banned for 30 minutes (or only kicked and blocked in memory, if you prefer). Bans are engine IP bans made through SourceMod (`BanIdentity`); see [Bans](#bans).
+- Malformed packets or broken checksums: every client from that IP is kicked, including clients still in the connecting stage that SourceMod cannot see, and the IP is banned for 30 minutes (or only kicked and blocked in memory, if you prefer). Bans are engine IP bans made through SourceMod (`BanIdentity`); see [Bans](#bans).
 - Flood blocks do not kick on purpose (an internet cafe could share the IP); the packets are just ignored.
 
 **Connections**
@@ -75,7 +75,7 @@ Every module can be turned on or off with its cvar without a restart. Packet Shi
 
 1. Download the latest release and extract it into your `cstrike` folder. It contains `addons/sourcemod/...`.
 2. Restart the server or change the map.
-3. Check `addons/sourcemod/logs/packet_shield_YYYYMMDD.log`. The first time the plugin loads it names the platform, for example `Packet Shield 1.0.1 on Linux 32-bit.`, followed by `Network protection on (size check: yes, decompress check: yes, header check: yes)` or the reason it is off. These lines are written again only when something in them changes (a new version, a protection that turns off), not on every restart. `sm_packetshield_list` shows the same status at any time.
+3. Check `addons/sourcemod/logs/packet_shield_YYYYMMDD.log`. The first time the plugin loads it names the platform, for example `Packet Shield 1.0.2 on Linux 32-bit.`, followed by `Network protection on (size check: yes, decompress check: yes, header check: yes)` or the reason it is off. These lines are written again only when something in them changes (a new version, a protection that turns off), not on every restart. `sm_packetshield_list` shows the same status at any time.
 
 The cvars are written to `cfg/sourcemod/packet_shield.cfg` the first time the plugin loads.
 
@@ -87,7 +87,7 @@ Kick and reject messages are translated in `addons/sourcemod/translations/packet
 
 | Command | Access | Description |
 |---|---|---|
-| `sm_packetshield_list` | ban | Shows the status (platform and what is on) and lists the blocked IPs, the reason and the time left (first 50). |
+| `sm_packetshield_list` | ban | Shows the status (platform, what is on, and whether packet checksums are verified) and lists the blocked IPs, the reason and the time left (first 50). |
 | `sm_packetshield_block <ip> [minutes]` | ban | Blocks an IP in memory (default: `sm_packetshield_block_minutes`) and kicks its clients. Never shortens a longer block. |
 | `sm_packetshield_unblock <ip>` | ban | Lifts Packet Shield's block of that IP, its connection refusal, its strike counters and any kick or ban still waiting for the next frame. With the unban permission it also asks SourceMod (`RemoveBan`) to remove the IP ban of that IP, whoever made it, and with SourceBans++ asks SourceBans too. A ban plugin can handle or refuse that request, and SourceMod gives no way to read the engine's ban list back, so the command reports a request, not a confirmed removal (check with `listip`). |
 | `sm_packetshield_history <ip>` | ban | Attacks recorded from an IP: count, first and last date, last SteamIDs. |
@@ -97,14 +97,14 @@ Kick and reject messages are translated in `addons/sourcemod/translations/packet
 
 | Cvar | Default | Range | Description |
 |---|---|---|---|
-| `sm_packetshield_version` | `1.0.1` | | Plugin version (read only). |
+| `sm_packetshield_version` | `1.0.2` | | Plugin version (read only). |
 | `sm_packetshield_net` | `1` | 0 to 1 | Network protection: drop malformed packets, block attacking IPs. |
 | `sm_packetshield_malformed_strikes` | `3` | 1 to 1000 | Malformed packets from one IP that trigger a block. |
 | `sm_packetshield_malformed_window` | `10` | 1 to 10 | Seconds in which malformed packets are counted. |
-| `sm_packetshield_header_strikes` | `50` | 5 to 100000 | Rejected packet headers from one connection (ip:port) that trigger a block. |
-| `sm_packetshield_header_window` | `10` | 1 to 10 | Seconds in which rejected headers are counted. |
+| `sm_packetshield_header_strikes` | `50` | 5 to 100000 | Packets with a broken checksum from one connection (ip:port) that trigger a block. Duplicated and out-of-order packets never count. |
+| `sm_packetshield_header_window` | `10` | 1 to 10 | Seconds in which packets with a broken checksum are counted. |
 | `sm_packetshield_pps_limit` | `3000` | 0 to 200000 | Packets per second from one IP that count as a flood (0 = off). |
-| `sm_packetshield_action` | `1` | 0 to 1 | What to do with an IP that sends malformed packets or invalid headers: `0` = kick and block in memory for `sm_packetshield_block_minutes`, `1` = kick and ban for `sm_packetshield_ban_minutes`. |
+| `sm_packetshield_action` | `1` | 0 to 1 | What to do with an IP that sends malformed packets or packets with a broken checksum: `0` = kick and block in memory for `sm_packetshield_block_minutes`, `1` = kick and ban for `sm_packetshield_ban_minutes`. |
 | `sm_packetshield_ban_minutes` | `30` | 0 to 525600 | Ban length with action `1`; 0 = permanent, stored in `banned_ip.cfg`. A longer ban replaces a shorter one for the same IP. Avoid 0 if your server gets floods from spoofed IPs: those IPs would stay banned. |
 | `sm_packetshield_block_minutes` | `30` | 1 to 10080 | Block length with action `0`. The block lives in memory: a restart clears it. |
 | `sm_packetshield_flood_block_seconds` | `120` | 10 to 86400 | Seconds an IP stays blocked for a packet flood, and seconds new connections are refused after a connection flood. |
@@ -138,7 +138,7 @@ Packet Shield hooks five engine functions with DHooks on 32-bit servers. On Linu
 | `NET_ReceiveDatagram` | After each packet is read: drops it if its IP is blocked (the engine then reads the next one), counts packets per second, inspects connect packets. |
 | `COM_GetUncompressedSize` | Returns -1 for an impossible declared size, so the engine drops the packet without allocating memory or printing. |
 | `COM_BufferToBufferDecompress` | Same check for compressed netchan fragments, and a strike when a decompression fails. |
-| `CNetChan::ProcessPacketHeader` | A strike for the connection when the engine rejects a header. |
+| `CNetChan::ProcessPacketHeader` | When the engine rejects a header, a strike for the connection only if the checksum is wrong. The plugin first checks its own checksum against packets the engine accepted; if they ever differ (an engine change), this check stops blocking anyone until the plugin reloads, and the log says so. |
 | `CBaseClient::SetName` | Cleans a name before the engine applies it (connection module; works even with the network protection off). |
 
 If any of the four network functions cannot be hooked (another game version, no DHooks, a 64-bit server), the log says why, the whole network module stays off (never half of it) and the rest keeps working. Without `CBaseClient::SetName`, names are cleaned right after they are applied, so the game may announce a dirty name once. After a Valve update that breaks the Windows signatures, update the plugin.

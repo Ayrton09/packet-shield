@@ -81,6 +81,12 @@
 				"windows"	"24"
 				"linux"		"24"
 			}
+			// bf_read message: m_pData at +0, m_nDataBytes at +4 (CNetChan::ProcessPacketHeader checksum)
+			"netpacket_t::message"
+			{
+				"windows"	"28"
+				"linux"		"28"
+			}
 			"netpacket_t::size"
 			{
 				"windows"	"52"
